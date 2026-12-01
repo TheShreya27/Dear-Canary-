@@ -4,7 +4,7 @@ import {
   generateCanaryAIResponse,
 } from '../services/mlPredictorService.js';
 import Answer from '../models/Answer.js';
-import Mood from '../models/Mood.js';
+import Mood from '../models/mood.js';
 
 /**
  * POST /api/ai/predict
