@@ -3,15 +3,22 @@ import mongoose from "mongoose";
 let cachedPromise = null;
 
 const connectDB = async () => {
+  if (!process.env.MONGO_URI) {
+    console.error("⚠️ MONGO_URI environment variable is missing!");
+    return null;
+  }
+
   if (mongoose.connection.readyState === 1) {
     return mongoose.connection;
   }
 
   if (!cachedPromise) {
-    cachedPromise = mongoose.connect(process.env.MONGO_URI).catch((error) => {
-      cachedPromise = null;
-      throw error;
-    });
+    cachedPromise = mongoose
+      .connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 5000 })
+      .catch((error) => {
+        cachedPromise = null;
+        throw error;
+      });
   }
 
   try {

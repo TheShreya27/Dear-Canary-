@@ -61,9 +61,15 @@ app.use(async (req, res, next) => {
   next();
 });
 
-// Test route
+// Test / Health routes
 app.get("/", (req, res) => {
   res.send("Dear Canary Backend Running 🚀");
+});
+app.get("/api", (req, res) => {
+  res.json({ status: "ok", message: "Dear Canary API Running 🚀" });
+});
+app.get("/api/health", (req, res) => {
+  res.json({ status: "ok", message: "Dear Canary API Running 🚀" });
 });
 
 app.use("/api/users", userRoutes);
