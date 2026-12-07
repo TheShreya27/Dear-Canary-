@@ -61,9 +61,8 @@ const Appointments = () => {
       return { phase: 'live', isLive: true, label: 'Live' };
     }
 
-    const joinOpen = new Date(slotStart.getTime() - 5 * 60 * 1000);
-    if (current < joinOpen) {
-      const diffMs = joinOpen.getTime() - current.getTime();
+    if (current < slotStart) {
+      const diffMs = slotStart.getTime() - current.getTime();
       const totalMins = Math.ceil(diffMs / 60000);
       const days = Math.floor(totalMins / (60 * 24));
       const hours = Math.floor((totalMins % (60 * 24)) / 60);
@@ -155,6 +154,7 @@ const Appointments = () => {
   const handleComplete = async (id) => {
     try {
       await api.patch(`/doctors/appointments/${id}/complete`);
+      setSelectedAppt((prev) => (prev && prev._id === id ? { ...prev, status: 'completed' } : prev));
       fetchAppointments();
     } catch (err) {
       console.error('Error completing appointment:', err);
@@ -235,7 +235,7 @@ const Appointments = () => {
     if (!slot.isLive) {
       alert(
         slot.phase === 'upcoming'
-          ? `Video consultation with ${appt.doctor?.name || 'your doctor'} will open 5 minutes before your booked slot (${appt.timeSlot}, ${slot.countdown}).`
+          ? `Video consultation with ${appt.doctor?.name || 'your doctor'} will open at your booked slot (${appt.timeSlot}, ${slot.countdown}).`
           : `This consultation slot (${appt.timeSlot}) has ended.`
       );
       return;
@@ -272,6 +272,9 @@ const Appointments = () => {
     if (finishedAppt && finishedAppt.status !== 'completed') {
       try {
         await api.patch(`/doctors/appointments/${finishedAppt._id}/complete`);
+        setSelectedAppt((prev) =>
+          prev && prev._id === finishedAppt._id ? { ...prev, status: 'completed' } : prev
+        );
         fetchAppointments();
       } catch (err) {
         console.error('Error auto-completing appointment:', err);
@@ -397,29 +400,14 @@ const Appointments = () => {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {/* VIDEO CALL BUTTON — Active ONLY during booked consultation slot */}
-                  {appt.status !== 'cancelled' && appt.status !== 'completed' && (
-                    slotWindow.isLive ? (
-                      <button
-                        onClick={() => startVideoCall(appt)}
-                        className="px-4 py-2 bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-600 hover:to-rose-600 text-white font-bold rounded-2xl text-xs transition shadow-sm flex items-center gap-1.5"
-                      >
-                        <span>📹</span> Video Call
-                      </button>
-                    ) : slotWindow.phase === 'upcoming' ? (
-                      <button
-                        type="button"
-                        disabled
-                        title={`Video call unlocks 5 minutes before ${appt.timeSlot}`}
-                        className="px-3.5 py-2 bg-gray-100 text-gray-500 border border-gray-200 font-semibold rounded-2xl text-xs cursor-not-allowed flex items-center gap-1.5"
-                      >
-                        <span>🔒</span> Opens {appt.timeSlot} ({slotWindow.countdown})
-                      </button>
-                    ) : (
-                      <span className="px-3 py-2 bg-gray-100 text-gray-500 border border-gray-200 font-semibold rounded-2xl text-xs">
-                        ⏱️ Slot Ended
-                      </span>
-                    )
+                  {/* VIDEO CALL BUTTON — Visible & active ONLY during the exact booked consultation slot */}
+                  {slotWindow.isLive && (
+                    <button
+                      onClick={() => startVideoCall(appt)}
+                      className="px-4 py-2 bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-600 hover:to-rose-600 text-white font-bold rounded-2xl text-xs transition shadow-sm flex items-center gap-1.5"
+                    >
+                      <span>📹</span> Video Call
+                    </button>
                   )}
 
                   {/* DOCTOR CLINICAL REPORT BUTTON */}

@@ -207,12 +207,11 @@ export const sendMessage = async (req, res) => {
       });
     }
 
-    // Enforce doctor availability strictly within the booked consultation time slot (5 min early grace to 45 min duration)
+    // Enforce doctor availability strictly within the booked consultation time slot
     const windowBounds = resolveSlotWindow(appointment);
     if (windowBounds) {
       const now = new Date();
-      const joinOpen = new Date(windowBounds.slotStart.getTime() - 5 * 60 * 1000);
-      if (now < joinOpen) {
+      if (now < windowBounds.slotStart) {
         return res.status(403).json({
           message: `${appointment.doctor?.name || 'Doctor'} is only available during your booked slot on ${new Date(appointment.date).toLocaleDateString()} at ${appointment.timeSlot}.`,
         });
