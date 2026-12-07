@@ -3,6 +3,7 @@ import { protect } from '../middleware/authMiddleware.js';
 import {
   getDoctors,
   getDoctorById,
+  getBookedSlots,
   bookAppointment,
   getUserAppointments,
   cancelAppointment,
@@ -18,6 +19,7 @@ const router = express.Router();
 
 // Doctor listing & detail
 router.get('/', getDoctors);
+router.get('/:id/booked-slots', getBookedSlots);
 router.get('/:id', getDoctorById);
 
 // Booking

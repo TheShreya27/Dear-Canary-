@@ -8,6 +8,7 @@ const DoctorDetail = () => {
   const [doctor, setDoctor] = useState(null);
   const [date, setDate] = useState('');
   const [timeSlot, setTimeSlot] = useState('');
+  const [bookedSlots, setBookedSlots] = useState([]);
   const [reason, setReason] = useState('');
   const [booking, setBooking] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
@@ -25,6 +26,47 @@ const DoctorDetail = () => {
     fetchDoc();
   }, [id]);
 
+  // Fetch already-booked slots whenever date changes
+  useEffect(() => {
+    if (!date) {
+      setBookedSlots([]);
+      return;
+    }
+    const fetchBooked = async () => {
+      try {
+        const res = await api.get(`/doctors/${id}/booked-slots?date=${date}`);
+        setBookedSlots(res.data || []);
+        if (res.data?.includes(timeSlot)) {
+          setTimeSlot('');
+        }
+      } catch (err) {
+        console.error('Fetch booked slots error:', err);
+      }
+    };
+    fetchBooked();
+  }, [id, date]);
+
+  // Parse YYYY-MM-DD + "hh:mm AM/PM" into exact local Date
+  const buildSlotDateTime = (dateStr, slotStr) => {
+    const [year, month, day] = dateStr.split('-').map(Number);
+    const match = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(slotStr.trim());
+    if (!year || !month || !day || !match) return null;
+    let hours = parseInt(match[1], 10);
+    const minutes = parseInt(match[2], 10);
+    const period = match[3].toUpperCase();
+    if (period === 'PM' && hours !== 12) hours += 12;
+    if (period === 'AM' && hours === 12) hours = 0;
+    return new Date(year, month - 1, day, hours, minutes, 0, 0);
+  };
+
+  const isSlotInPast = (dateStr, slotStr) => {
+    if (!dateStr) return false;
+    const slotStart = buildSlotDateTime(dateStr, slotStr);
+    if (!slotStart) return false;
+    // Allow booking if the 45-min slot hasn't ended yet
+    return new Date() > new Date(slotStart.getTime() + 45 * 60 * 1000);
+  };
+
   const handleBook = async (e) => {
     e.preventDefault();
     if (!date || !timeSlot) return;
@@ -33,8 +75,17 @@ const DoctorDetail = () => {
     setSuccessMsg('');
 
     try {
-      await api.post(`/doctors/${id}/book`, { date, timeSlot, reason });
-      setSuccessMsg('Appointment booked successfully! Redirecting to your appointments...');
+      const slotStart = buildSlotDateTime(date, timeSlot);
+      const slotEnd = slotStart ? new Date(slotStart.getTime() + 45 * 60 * 1000) : null;
+
+      await api.post(`/doctors/${id}/book`, {
+        date,
+        timeSlot,
+        reason,
+        slotStart: slotStart?.toISOString(),
+        slotEnd: slotEnd?.toISOString(),
+      });
+      setSuccessMsg('Appointment booked successfully! Video call & doctor chat will unlock during your booked slot.');
       setTimeout(() => {
         navigate('/appointments');
       }, 1500);
@@ -60,6 +111,9 @@ const DoctorDetail = () => {
     '02:00 PM',
     '03:30 PM',
     '05:00 PM',
+    '06:00 PM',
+    '07:30 PM',
+    '09:00 PM',
   ];
 
   return (
@@ -133,11 +187,15 @@ const DoctorDetail = () => {
                 className="w-full px-4 py-3 rounded-2xl border border-pink-200 focus:outline-none focus:ring-2 focus:ring-pink-400 bg-pink-50/20 text-sm"
               >
                 <option value="">-- Choose a slot --</option>
-                {timeSlots.map((slot) => (
-                  <option key={slot} value={slot}>
-                    {slot}
-                  </option>
-                ))}
+                {timeSlots.map((slot) => {
+                  const isBooked = bookedSlots.includes(slot);
+                  const isPast = isSlotInPast(date, slot);
+                  return (
+                    <option key={slot} value={slot} disabled={isBooked || isPast}>
+                      {slot}{isBooked ? ' (Booked)' : isPast ? ' (Passed)' : ''}
+                    </option>
+                  );
+                })}
               </select>
             </div>
           </div>

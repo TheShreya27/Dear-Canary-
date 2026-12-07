@@ -26,6 +26,64 @@ const Appointments = () => {
   const [prescriptionModalData, setPrescriptionModalData] = useState(null);
   const [loadingPrescription, setLoadingPrescription] = useState(false);
 
+  // Live clock to unlock video call & doctor availability automatically at slot time
+  const [now, setNow] = useState(() => new Date());
+  const [chatError, setChatError] = useState('');
+
+  useEffect(() => {
+    const ticker = setInterval(() => setNow(new Date()), 15000);
+    return () => clearInterval(ticker);
+  }, []);
+
+  const getSlotWindow = (appt, current = now) => {
+    if (!appt) return { phase: 'ended', isLive: false, label: 'Unavailable' };
+    if (appt.status === 'cancelled') return { phase: 'ended', isLive: false, label: 'Cancelled' };
+    if (appt.status === 'completed') return { phase: 'ended', isLive: false, label: 'Completed' };
+
+    let slotStart = appt.slotStart ? new Date(appt.slotStart) : null;
+    let slotEnd = appt.slotEnd ? new Date(appt.slotEnd) : null;
+
+    if (!slotStart || isNaN(slotStart)) {
+      const d = new Date(appt.date);
+      const match = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec((appt.timeSlot || '').trim());
+      if (match && !isNaN(d)) {
+        let hours = parseInt(match[1], 10);
+        const minutes = parseInt(match[2], 10);
+        const period = match[3].toUpperCase();
+        if (period === 'PM' && hours !== 12) hours += 12;
+        if (period === 'AM' && hours === 12) hours = 0;
+        slotStart = new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), hours, minutes, 0, 0);
+        slotEnd = new Date(slotStart.getTime() + 45 * 60 * 1000);
+      }
+    }
+
+    if (!slotStart || !slotEnd || isNaN(slotStart)) {
+      return { phase: 'live', isLive: true, label: 'Live' };
+    }
+
+    const joinOpen = new Date(slotStart.getTime() - 5 * 60 * 1000);
+    if (current < joinOpen) {
+      const diffMs = joinOpen.getTime() - current.getTime();
+      const totalMins = Math.ceil(diffMs / 60000);
+      const days = Math.floor(totalMins / (60 * 24));
+      const hours = Math.floor((totalMins % (60 * 24)) / 60);
+      const mins = totalMins % 60;
+      const countdown =
+        days > 0
+          ? `in ${days}d ${hours}h`
+          : hours > 0
+          ? `in ${hours}h ${mins}m`
+          : `in ${mins}m`;
+      return { phase: 'upcoming', isLive: false, countdown, slotStart, slotEnd };
+    }
+
+    if (current <= slotEnd) {
+      return { phase: 'live', isLive: true, slotStart, slotEnd };
+    }
+
+    return { phase: 'ended', isLive: false, label: 'Slot Ended', slotStart, slotEnd };
+  };
+
   const localVideoRef = useRef(null);
   const streamRef = useRef(null);
   const messagesEndRef = useRef(null);
@@ -105,6 +163,7 @@ const Appointments = () => {
 
   const openChat = async (appt) => {
     setSelectedAppt(appt);
+    setChatError('');
     try {
       const res = await api.get(`/doctors/appointments/${appt._id}/messages`);
       setMessages(res.data);
@@ -116,7 +175,12 @@ const Appointments = () => {
   const handleSendMessage = async (e) => {
     e.preventDefault();
     if (!newMsg.trim() || !selectedAppt) return;
+    if (!getSlotWindow(selectedAppt, new Date()).isLive) {
+      setChatError(`${selectedAppt.doctor?.name || 'Doctor'} is only available during your booked slot (${selectedAppt.timeSlot}).`);
+      return;
+    }
 
+    setChatError('');
     const messageText = newMsg.trim();
     setNewMsg('');
     setSendingMsg(true);
@@ -156,6 +220,10 @@ const Appointments = () => {
     } catch (err) {
       console.error('Send message error:', err);
       setIsDoctorTyping(false);
+      setMessages((prev) => prev.filter((m) => m._id !== tempUserMsg._id));
+      if (err.response?.data?.message) {
+        setChatError(err.response.data.message);
+      }
     } finally {
       setSendingMsg(false);
     }
@@ -163,6 +231,16 @@ const Appointments = () => {
 
   // --- VIDEO CALL HANDLERS ---
   const startVideoCall = async (appt) => {
+    const slot = getSlotWindow(appt, new Date());
+    if (!slot.isLive) {
+      alert(
+        slot.phase === 'upcoming'
+          ? `Video consultation with ${appt.doctor?.name || 'your doctor'} will open 5 minutes before your booked slot (${appt.timeSlot}, ${slot.countdown}).`
+          : `This consultation slot (${appt.timeSlot}) has ended.`
+      );
+      return;
+    }
+
     setActiveCallAppt(appt);
     setSelectedAppt(appt);
     setCameraError(false);
@@ -273,7 +351,9 @@ const Appointments = () => {
               <p className="mt-2 text-gray-500 font-semibold">You have no booked appointments yet.</p>
             </div>
           ) : (
-            appointments.map((appt) => (
+            appointments.map((appt) => {
+              const slotWindow = getSlotWindow(appt);
+              return (
               <div
                 key={appt._id}
                 className="bg-white rounded-3xl p-6 shadow-md border border-pink-100 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 hover:shadow-lg transition-shadow"
@@ -296,6 +376,12 @@ const Appointments = () => {
                     >
                       {appt.status === 'completed' ? '✅ Completed' : appt.status}
                     </span>
+                    {slotWindow.isLive && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-green-100 text-green-700 border border-green-200">
+                        <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-ping"></span>
+                        Live Slot
+                      </span>
+                    )}
                   </div>
                   <div className="text-xs text-gray-500 mt-1">
                     {appt.doctor?.specialization} • {appt.doctor?.hospital}
@@ -311,14 +397,29 @@ const Appointments = () => {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {/* VIDEO CALL BUTTON */}
-                  {appt.status !== 'cancelled' && (
-                    <button
-                      onClick={() => startVideoCall(appt)}
-                      className="px-4 py-2 bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-600 hover:to-rose-600 text-white font-bold rounded-2xl text-xs transition shadow-sm flex items-center gap-1.5"
-                    >
-                      <span>📹</span> Video Call
-                    </button>
+                  {/* VIDEO CALL BUTTON — Active ONLY during booked consultation slot */}
+                  {appt.status !== 'cancelled' && appt.status !== 'completed' && (
+                    slotWindow.isLive ? (
+                      <button
+                        onClick={() => startVideoCall(appt)}
+                        className="px-4 py-2 bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-600 hover:to-rose-600 text-white font-bold rounded-2xl text-xs transition shadow-sm flex items-center gap-1.5"
+                      >
+                        <span>📹</span> Video Call
+                      </button>
+                    ) : slotWindow.phase === 'upcoming' ? (
+                      <button
+                        type="button"
+                        disabled
+                        title={`Video call unlocks 5 minutes before ${appt.timeSlot}`}
+                        className="px-3.5 py-2 bg-gray-100 text-gray-500 border border-gray-200 font-semibold rounded-2xl text-xs cursor-not-allowed flex items-center gap-1.5"
+                      >
+                        <span>🔒</span> Opens {appt.timeSlot} ({slotWindow.countdown})
+                      </button>
+                    ) : (
+                      <span className="px-3 py-2 bg-gray-100 text-gray-500 border border-gray-200 font-semibold rounded-2xl text-xs">
+                        ⏱️ Slot Ended
+                      </span>
+                    )
                   )}
 
                   {/* DOCTOR CLINICAL REPORT BUTTON */}
@@ -369,7 +470,8 @@ const Appointments = () => {
                   )}
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </div>
 
@@ -386,12 +488,29 @@ const Appointments = () => {
                 </p>
               )}
             </div>
-            {selectedAppt && (
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-green-100 text-green-700">
-                <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse"></span>
-                Doctor Online
-              </span>
-            )}
+            {selectedAppt && (() => {
+              const chatSlot = getSlotWindow(selectedAppt);
+              if (chatSlot.isLive) {
+                return (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-green-100 text-green-700">
+                    <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse"></span>
+                    Doctor Online
+                  </span>
+                );
+              }
+              if (chatSlot.phase === 'upcoming') {
+                return (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                    🕒 Available at {selectedAppt.timeSlot}
+                  </span>
+                );
+              }
+              return (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-gray-100 text-gray-600">
+                  Doctor Offline • {chatSlot.label}
+                </span>
+              );
+            })()}
           </div>
 
           {!selectedAppt ? (
@@ -473,23 +592,46 @@ const Appointments = () => {
                 <div ref={messagesEndRef} />
               </div>
 
-              {/* Input Form */}
-              <form onSubmit={handleSendMessage} className="flex gap-2">
-                <input
-                  type="text"
-                  placeholder="Ask a question or describe how you feel..."
-                  value={newMsg}
-                  onChange={(e) => setNewMsg(e.target.value)}
-                  className="flex-1 px-4 py-2.5 rounded-2xl border border-pink-200 text-xs focus:outline-none focus:ring-2 focus:ring-pink-400"
-                />
-                <button
-                  type="submit"
-                  disabled={sendingMsg || !newMsg.trim()}
-                  className="px-4 py-2.5 bg-pink-500 hover:bg-pink-600 text-white rounded-2xl text-xs font-bold transition disabled:opacity-40 shadow-xs"
-                >
-                  Send
-                </button>
-              </form>
+              {chatError && (
+                <div className="mb-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-medium">
+                  {chatError}
+                </div>
+              )}
+
+              {/* Input Form — Enabled ONLY during the booked consultation slot */}
+              {getSlotWindow(selectedAppt).isLive ? (
+                <form onSubmit={handleSendMessage} className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder="Ask a question or describe how you feel..."
+                    value={newMsg}
+                    onChange={(e) => setNewMsg(e.target.value)}
+                    className="flex-1 px-4 py-2.5 rounded-2xl border border-pink-200 text-xs focus:outline-none focus:ring-2 focus:ring-pink-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sendingMsg || !newMsg.trim()}
+                    className="px-4 py-2.5 bg-pink-500 hover:bg-pink-600 text-white rounded-2xl text-xs font-bold transition disabled:opacity-40 shadow-xs"
+                  >
+                    Send
+                  </button>
+                </form>
+              ) : (
+                <div className="p-3 rounded-2xl bg-gray-50 border border-gray-200 text-center text-[11px] text-gray-600">
+                  {getSlotWindow(selectedAppt).phase === 'upcoming' ? (
+                    <>
+                      🔒 <strong>{selectedAppt.doctor?.name}</strong> will be available during your booked slot on{' '}
+                      <strong>{new Date(selectedAppt.date).toLocaleDateString()}</strong> at{' '}
+                      <strong>{selectedAppt.timeSlot}</strong> ({getSlotWindow(selectedAppt).countdown}).
+                    </>
+                  ) : (
+                    <>
+                      ⏱️ This consultation slot has ended. Book a new slot to consult with{' '}
+                      <strong>{selectedAppt.doctor?.name}</strong>.
+                    </>
+                  )}
+                </div>
+              )}
             </>
           )}
         </div>

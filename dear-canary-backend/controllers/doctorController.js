@@ -35,6 +35,55 @@ export const getDoctorById = async (req, res) => {
   }
 };
 
+// Helper: compute UTC slot window from date + timeSlot if slotStart/slotEnd weren't stored
+const resolveSlotWindow = (appointment) => {
+  if (appointment.slotStart && appointment.slotEnd) {
+    return {
+      slotStart: new Date(appointment.slotStart),
+      slotEnd: new Date(appointment.slotEnd),
+    };
+  }
+
+  const d = new Date(appointment.date);
+  const match = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec((appointment.timeSlot || '').trim());
+  if (!match || isNaN(d)) return null;
+
+  let hours = parseInt(match[1], 10);
+  const minutes = parseInt(match[2], 10);
+  const period = match[3].toUpperCase();
+  if (period === 'PM' && hours !== 12) hours += 12;
+  if (period === 'AM' && hours === 12) hours = 0;
+
+  const slotStart = new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), hours, minutes, 0, 0);
+  const slotEnd = new Date(slotStart.getTime() + 45 * 60 * 1000);
+  return { slotStart, slotEnd };
+};
+
+// GET /api/doctors/:id/booked-slots?date=YYYY-MM-DD
+export const getBookedSlots = async (req, res) => {
+  try {
+    const { date } = req.query;
+    if (!date) {
+      return res.status(400).json({ message: 'Date query parameter is required' });
+    }
+
+    const dayStart = new Date(date);
+    dayStart.setUTCHours(0, 0, 0, 0);
+    const dayEnd = new Date(date);
+    dayEnd.setUTCHours(23, 59, 59, 999);
+
+    const existing = await Appointment.find({
+      doctor: req.params.id,
+      date: { $gte: dayStart, $lte: dayEnd },
+      status: { $ne: 'cancelled' },
+    }).select('timeSlot');
+
+    res.status(200).json(existing.map((a) => a.timeSlot));
+  } catch (error) {
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+};
+
 // POST /api/doctors/:id/book  (protected)
 export const bookAppointment = async (req, res) => {
   try {
@@ -43,13 +92,34 @@ export const bookAppointment = async (req, res) => {
       return res.status(404).json({ message: 'Doctor not found' });
     }
 
-    const { date, timeSlot, reason } = req.body;
+    const { date, timeSlot, reason, slotStart, slotEnd } = req.body;
+
+    // Prevent double-booking the same doctor at the same date & slot
+    const dayStart = new Date(date);
+    dayStart.setUTCHours(0, 0, 0, 0);
+    const dayEnd = new Date(date);
+    dayEnd.setUTCHours(23, 59, 59, 999);
+
+    const conflict = await Appointment.findOne({
+      doctor: req.params.id,
+      date: { $gte: dayStart, $lte: dayEnd },
+      timeSlot,
+      status: { $ne: 'cancelled' },
+    });
+
+    if (conflict) {
+      return res.status(400).json({
+        message: `This ${timeSlot} slot is already booked with ${doctor.name}. Please choose another slot.`,
+      });
+    }
 
     const appointment = await Appointment.create({
       user: req.user._id,
       doctor: req.params.id,
       date,
       timeSlot,
+      slotStart: slotStart ? new Date(slotStart) : undefined,
+      slotEnd: slotEnd ? new Date(slotEnd) : undefined,
       reason,
     });
 
@@ -129,6 +199,29 @@ export const sendMessage = async (req, res) => {
     // Only the appointment owner can send a message
     if (appointment.user.toString() !== req.user._id.toString()) {
       return res.status(403).json({ message: 'Not authorised to message on this appointment' });
+    }
+
+    if (appointment.status === 'cancelled' || appointment.status === 'completed') {
+      return res.status(403).json({
+        message: `This consultation is ${appointment.status}. ${appointment.doctor?.name || 'The doctor'} is only available during an active booked slot.`,
+      });
+    }
+
+    // Enforce doctor availability strictly within the booked consultation time slot (5 min early grace to 45 min duration)
+    const windowBounds = resolveSlotWindow(appointment);
+    if (windowBounds) {
+      const now = new Date();
+      const joinOpen = new Date(windowBounds.slotStart.getTime() - 5 * 60 * 1000);
+      if (now < joinOpen) {
+        return res.status(403).json({
+          message: `${appointment.doctor?.name || 'Doctor'} is only available during your booked slot on ${new Date(appointment.date).toLocaleDateString()} at ${appointment.timeSlot}.`,
+        });
+      }
+      if (now > windowBounds.slotEnd) {
+        return res.status(403).json({
+          message: `Your consultation slot (${appointment.timeSlot}) has ended. Please book a new slot to consult with ${appointment.doctor?.name || 'the doctor'}.`,
+        });
+      }
     }
 
     const { content } = req.body;

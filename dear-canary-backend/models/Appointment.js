@@ -20,6 +20,12 @@ const appointmentSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    slotStart: {
+      type: Date,
+    },
+    slotEnd: {
+      type: Date,
+    },
     reason: String,
     status: {
       type: String,
